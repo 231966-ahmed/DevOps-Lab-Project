@@ -22,4 +22,4 @@ jobs:
           lfs: true
 
       - name: Build Docker images
-        run: docker compose build
+        run: docker compose up --build -d
