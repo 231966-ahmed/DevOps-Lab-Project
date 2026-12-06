@@ -68,7 +68,7 @@ export class App {
     this.predictionData.set(null);
 
     this.http.post<PredictionResponse>(
-      'http://127.0.0.1:5000/predict',
+      '/predict',
       formData
     ).subscribe({
       next: (response) => {
