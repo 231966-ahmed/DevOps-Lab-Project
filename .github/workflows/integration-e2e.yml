@@ -1,0 +1,159 @@
+name: Integration and E2E CI
+
+on:
+  push:
+    branches:
+      - main
+      - lfs-fix
+
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  integration-e2e:
+    name: Full Stack Integration and E2E Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          lfs: true
+
+      - name: Build Docker images
+        run: docker compose build
+
+      - name: Start application containers
+        run: docker compose up -d
+
+      - name: Diagnose container status
+        run: |
+          docker compose ps -a
+          docker compose exec -T frontend nginx -t
+          docker compose exec -T php-api apachectl -t
+
+      - name: Test frontend availability
+        run: |
+          for i in {1..12}; do
+            if curl --fail --silent http://localhost:4200/; then
+              echo "Frontend is accessible"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Frontend health check failed"
+          docker compose logs --no-color
+          exit 1
+
+      - name: Test PHP API health endpoint
+        run: |
+          for i in {1..12}; do
+            echo "Health check attempt $i"
+            if curl --fail --silent --show-error http://localhost:4200/api/health; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "PHP API health check failed"
+          docker compose logs --no-color
+          exit 1
+
+      - name: Test REST API and CORS
+        run: |
+          set -e
+
+          headers=$(curl -sS -D - -o /dev/null \
+            -X OPTIONS \
+            -H "Origin: http://localhost:4200" \
+            -H "Access-Control-Request-Method: POST" \
+            -H "Access-Control-Request-Headers: Content-Type" \
+            http://localhost:4200/api/predict)
+
+          echo "$headers"
+
+          echo "$headers" | grep -qi "HTTP/.*204"
+          echo "$headers" | grep -qi "Access-Control-Allow-Origin: \*"
+          echo "$headers" | grep -qi "Access-Control-Allow-Methods: GET, POST, OPTIONS"
+
+          echo "CORS preflight test passed"
+
+      - name: Run full-stack API integration tests
+        run: |
+          set -e
+
+          check_status() {
+            expected="$1"
+            shift
+
+            actual=$(curl -sS -o /tmp/php-response.json -w "%{http_code}" "$@")
+
+            echo "Expected: $expected | Actual: $actual"
+
+            if [ "$actual" != "$expected" ]; then
+              cat /tmp/php-response.json
+              exit 1
+            fi
+
+            cat /tmp/php-response.json
+            echo ""
+          }
+
+          echo "Test 1: Invalid route"
+          check_status 404 http://localhost:4200/api/invalid
+
+          echo "Test 2: Missing CSV"
+          check_status 400 -X POST http://localhost:4200/api/predict
+
+          echo "Test 3: Invalid file type"
+          printf "This is not a CSV file" > /tmp/invalid.txt
+          check_status 400 -X POST http://localhost:4200/api/predict \
+            -F "file=@/tmp/invalid.txt"
+
+          echo "Test 4: Invalid model"
+          check_status 400 -X POST http://localhost:4200/api/predict \
+            -F "file=@backend/tests/fixtures/sample.csv" \
+            -F "model=invalid_model"
+
+          echo "Test 5: Random Forest prediction"
+          response=$(curl -sS -w "\n%{http_code}" -X POST \
+            http://localhost:4200/api/predict \
+            -F "file=@backend/tests/fixtures/sample.csv" \
+            -F "model=random_forest")
+
+          status=$(echo "$response" | tail -n 1)
+          body=$(echo "$response" | sed '$d')
+
+          [ "$status" = "200" ]
+          echo "$body" | jq -e \
+            '.success == true and .model_used == "random_forest" and .total_records == 5 and (.results | length) == 5'
+
+          echo "Test 6: XGBoost prediction"
+          response=$(curl -sS -w "\n%{http_code}" -X POST \
+            http://localhost:4200/api/predict \
+            -F "file=@backend/tests/fixtures/sample.csv" \
+            -F "model=xgboost")
+
+          status=$(echo "$response" | tail -n 1)
+          body=$(echo "$response" | sed '$d')
+
+          [ "$status" = "200" ]
+          echo "$body" | jq -e \
+            '.success == true and .model_used == "xgboost" and .total_records == 5 and (.results | length) == 5'
+
+          echo "All full-stack integration tests passed!"
+
+      - name: Display container status
+        if: always()
+        run: docker compose ps -a
+
+      - name: Report failures
+        if: failure()
+        run: |
+          echo "Integration or E2E pipeline failed."
+          docker compose logs --no-color
+
+      - name: Stop application containers
+        if: always()
+        run: docker compose down --remove-orphans

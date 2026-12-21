@@ -1,12 +1,30 @@
-
 services:
-  backend:
+
+  ml-service:
     build:
       context: .
       dockerfile: backend/Dockerfile
-    container_name: cic-backend
-    ports:
-      - "5000:5000"
+    container_name: cic-ml-service
+    restart: unless-stopped
+    expose:
+      - "5000"
+    networks:
+      - cic-network
+
+  php-api:
+    build:
+      context: ./php-backend
+      dockerfile: Dockerfile
+    container_name: cic-php-api
+    restart: unless-stopped
+    environment:
+      - ML_SERVICE_URL=http://ml-service:5000
+    expose:
+      - "80"
+    depends_on:
+      - ml-service
+    networks:
+      - cic-network
 
   frontend:
     build:
@@ -16,4 +34,9 @@ services:
     ports:
       - "4200:80"
     depends_on:
-      - backend
+      - php-api
+    networks:
+      - cic-network
+
+networks:
+  cic-network:
