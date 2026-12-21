@@ -17,7 +17,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           lfs: true
 
@@ -57,3 +57,4 @@ jobs:
       - name: Stop application containers
         if: always()
         run: docker compose down --remove-orphans
+
